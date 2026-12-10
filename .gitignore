@@ -3,4 +3,11 @@ __pycache__/
 .venv/
 data/*.npz
 outputs/models/*.keras
-outputs/metrics/*.npzmodels/*.onnx
+outputs/metrics/*.npz
+
+# Your own scans and audits contain workplace photos: never commit them.
+outputs/scan/
+outputs/audit/
+
+# Claude Code personal settings (team settings live in .claude/settings.json)
+.claude/settings.local.json

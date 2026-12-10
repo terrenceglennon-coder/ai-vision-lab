@@ -236,6 +236,73 @@
     });
   };
 
+  // ------------------------------------------------- thresholds + audit
+  // Mirrors src/detection/policy.py. Both read docs/assets/thresholds.json and
+  // docs/assets/clean_desk_policy.json, so keep the two implementations in step.
+  var SEVERITY_RANK = { low: 1, medium: 2, high: 3 };
+
+  /** perClass: { classId: minScore }. Keeps score >= max(globalConf, perClass[cls]). */
+  function applyThresholds(dets, globalConf, perClass) {
+    if (!perClass) return dets;
+    return dets.filter(function (d) {
+      return d.score >= Math.max(globalConf, perClass[d.cls] || 0);
+    });
+  }
+
+  /** Cross-class suppression: one physical object, one label. priority(d) -> number or array, higher wins. */
+  function dedupeOverlaps(dets, iouThreshold, priority) {
+    var key = priority || function (d) { return [d.score]; };
+    var ordered = dets.slice().sort(function (a, b) {
+      var ka = [].concat(key(a)); var kb = [].concat(key(b));
+      for (var i = 0; i < Math.max(ka.length, kb.length); i += 1) {
+        var diff = (kb[i] || 0) - (ka[i] || 0);
+        if (diff) return diff;
+      }
+      return 0;
+    });
+    var kept = [];
+    ordered.forEach(function (d) {
+      for (var i = 0; i < kept.length; i += 1) {
+        if (iou(d.box, kept[i].box) >= iouThreshold) return;
+      }
+      kept.push(d);
+    });
+    return kept;
+  }
+
+  /**
+   * policy: parsed clean_desk_policy.json; nameToId: { "Smartphone": 90, ... }.
+   * Returns { status: "PASS"|"REVIEW"|"FAIL", findings: [{det, cls, name, severity, reason}], people }.
+   */
+  function auditDesk(dets, policy, nameToId) {
+    var minConf = policy.min_confidence == null ? 0.3 : policy.min_confidence;
+    var flagPeople = policy.flag_people !== false;
+    var rules = {};
+    (policy.rules || []).forEach(function (rule) {
+      var id = nameToId[rule["class"]];
+      if (id != null) rules[id] = rule;
+    });
+    var personId = nameToId.Person;
+    var kept = dets.filter(function (d) { return d.score >= minConf; });
+    // Two models can box the same person: count overlapping person boxes once.
+    var people = dedupeOverlaps(kept.filter(function (d) { return d.cls === personId; }), 0.5).length;
+    var objects = dedupeOverlaps(
+      kept.filter(function (d) { return d.cls !== personId && rules[d.cls]; }),
+      policy.dedupe_iou == null ? 0.7 : policy.dedupe_iou,
+      function (d) { return [SEVERITY_RANK[rules[d.cls].severity] || 0, d.score]; }
+    );
+    var findings = objects.map(function (d) {
+      var rule = rules[d.cls];
+      return { det: d, cls: d.cls, name: rule["class"], severity: rule.severity, reason: rule.reason || "" };
+    });
+    findings.sort(function (a, b) {
+      return (SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]) || (b.det.score - a.det.score);
+    });
+    var status = findings.some(function (f) { return f.severity === "high"; }) ? "FAIL"
+      : (findings.length || (people && flagPeople)) ? "REVIEW" : "PASS";
+    return { status: status, findings: findings, people: flagPeople ? people : 0 };
+  }
+
   global.VestraCore = {
     COLORS: COLORS,
     colorFor: colorFor,
@@ -245,5 +312,9 @@
     decode: decode,
     mapClasses: mapClasses,
     Tracker: Tracker,
+    applyThresholds: applyThresholds,
+    dedupeOverlaps: dedupeOverlaps,
+    auditDesk: auditDesk,
+    SEVERITY_RANK: SEVERITY_RANK,
   };
 })(typeof self !== "undefined" ? self : this);

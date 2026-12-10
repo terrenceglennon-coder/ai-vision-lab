@@ -1,0 +1,5 @@
+# Legacy Fashion-MNIST classifier only (run_all.py, run_advanced.py, src/*.py).
+tensorflow>=2.16,<2.23
+scikit-learn>=1.4
+matplotlib>=3.8
+numpy>=1.26

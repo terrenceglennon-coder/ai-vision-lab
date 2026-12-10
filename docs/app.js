@@ -9,6 +9,9 @@
   var CLASS_ZH = {};
   var COCO_MAP = {};
   var COCO_NAMES = [];
+  var THRESHOLDS = {};   // class id -> minimum score (assets/thresholds.json)
+  var POLICY = null;     // assets/clean_desk_policy.json
+  var NAME_TO_ID = {};
 
   var I18N = {
     en: {
@@ -80,6 +83,12 @@
       "batch.done": "{n} objects · {ms} ms",
       "batch.failed": "failed",
       "batch.empty": "No images yet",
+      "audit.toggle": "Clean-desk audit",
+      "audit.export": "Audit CSV",
+      "audit.hint": "Flags phones, paper, personal items and food using assets/clean_desk_policy.json. Uses the 191-class model (loads on Scan all). Triage only: confirm every FAIL in person.",
+      "audit.person": "person in photo",
+      "audit.clean": "No flagged items",
+      "audit.unavailable": "Audit policy could not be loaded",
       "analytics.title": "Run analytics",
       "analytics.note": "Measured on this device, for the last detection run.",
       "analytics.latency": "Latency breakdown",
@@ -184,6 +193,12 @@
       "batch.done": "{n} 个物体 · {ms} 毫秒",
       "batch.failed": "失败",
       "batch.empty": "还没有图片",
+      "audit.toggle": "桌面清洁审核",
+      "audit.export": "审核 CSV",
+      "audit.hint": "按 assets/clean_desk_policy.json 标记手机、纸张、个人物品和食物。使用 191 类模型（点击开始扫描时加载）。仅用于初筛：每个 FAIL 请现场确认。",
+      "audit.person": "照片中有人",
+      "audit.clean": "没有违规物品",
+      "audit.unavailable": "无法加载审核规则",
       "analytics.title": "本次运行分析",
       "analytics.note": "数据来自当前设备上最近一次检测。",
       "analytics.latency": "耗时构成",
@@ -285,6 +300,8 @@
       batchClear: "batch-clear", batchGrid: "batch-grid", batchSummary: "batch-summary",
       batchImages: "batch-images", batchObjects: "batch-objects", batchClasses: "batch-classes",
       batchTime: "batch-time", batchAvg: "batch-avg",
+      batchAudit: "batch-audit", batchAuditCsv: "batch-audit-csv", batchAuditHint: "batch-audit-hint",
+      batchAuditSummary: "batch-audit-summary",
     };
     Object.keys(refs).forEach(function (key) {
       el[key] = document.getElementById(refs[key]);
@@ -404,6 +421,19 @@
     CLASS_EN = responses[0];
     CLASS_ZH = responses[1];
     COCO_MAP = responses[2];
+    NAME_TO_ID = {};
+    CLASS_EN.forEach(function (name, index) { NAME_TO_ID[name] = index; });
+    // Optional config: the Studio still works if either file is missing.
+    try {
+      var th = await fetch("assets/thresholds.json").then(function (r) { return r.json(); });
+      THRESHOLDS = {};
+      Object.keys(th.per_class || {}).forEach(function (name) {
+        if (NAME_TO_ID[name] != null) THRESHOLDS[NAME_TO_ID[name]] = th.per_class[name];
+      });
+    } catch (error) { console.warn("thresholds.json not loaded", error); }
+    try {
+      POLICY = await fetch("assets/clean_desk_policy.json").then(function (r) { return r.json(); });
+    } catch (error) { POLICY = null; console.warn("clean_desk_policy.json not loaded", error); }
   }
 
   async function initModel() {
@@ -429,6 +459,8 @@
     if (state.mode === "full" || state.busy) return;
     setStatus(t("status.loadingFull"), "");
     try {
+      // Keep the small COCO session: batch audit uses it for people and phones (like hybrid.py).
+      if (state.mode === "fast" && state.session) state.cocoSession = state.session;
       state.session = await ort.InferenceSession.create("assets/omni191.onnx", {
         executionProviders: ["wasm"],
         graphOptimizationLevel: "all",
@@ -447,6 +479,7 @@
   function decodeOutput(output, meta, threshold) {
     var dets = Core.decode(output, meta.scale, meta.padX, meta.padY, threshold, 0.45, 100);
     if (state.mode === "fast") dets = Core.mapClasses(dets, COCO_MAP);
+    dets = Core.applyThresholds(dets, threshold, THRESHOLDS);
     dets.sort(function (a, b) { return b.score - a.score; });
     return dets;
   }
@@ -835,6 +868,7 @@
           dets = result.detections;
           live.detectMs = result.timing.total;
         }
+        dets = Core.applyThresholds(dets, threshold, THRESHOLDS);
       } catch (error) {
         if (live.workerBroken) {
           await sleep(200);
@@ -869,9 +903,9 @@
     var t1 = performance.now();
     var results = await state.session.run({ images: tensor });
     var output = results[Object.keys(results)[0]];
-    var dets = Core.mapClasses(
-      Core.decode(output, frame.scale, frame.padX, frame.padY, threshold, 0.45, 100), COCO_MAP
-    );
+    var dets = Core.decode(output, frame.scale, frame.padX, frame.padY, threshold, 0.45, 100);
+    // Only the COCO model needs remapping; the 191-class model already uses Vestra ids.
+    if (state.mode === "fast") dets = Core.mapClasses(dets, COCO_MAP);
     live.detectMs = performance.now() - t1;
     return dets;
   }
@@ -1023,9 +1057,17 @@
 
   async function runBatch() {
     if (batch.running) return;
-    var pending = batch.items.filter(function (item) { return item.status !== "done"; });
-    if (!pending.length) return;
     if (!state.ready) { setStatus(t("status.loading"), ""); return; }
+    var auditing = auditOn();
+    if (auditing && state.mode !== "full") {
+      // The COCO model only knows ~80 classes (no notebook, pen, wallet…): audit needs the 191-class one.
+      await loadFullModel();
+      if (state.mode !== "full") auditing = false;
+    }
+    var pending = batch.items.filter(function (item) {
+      return item.status !== "done" || (auditing && item.mode !== "full");
+    });
+    if (!pending.length) { renderBatch(); return; }
     batch.running = true;
     el.batchRun.disabled = true;
     var started = performance.now();
@@ -1045,9 +1087,14 @@
         var results = await state.session.run({ images: tensor });
         var output = results[Object.keys(results)[0]];
         item.detections = decodeOutput(output, box, parseFloat(el.conf.value));
+        if (auditing && state.mode === "full") {
+          // Kept apart so the plain detection CSV/JSON is not polluted with duplicates.
+          item.assist = await cocoAssist(image, parseFloat(el.conf.value));
+        }
         item.ms = performance.now() - t0;
         item.width = image.width;
         item.height = image.height;
+        item.mode = state.mode;
         item.status = "done";
       } catch (error) {
         console.warn("batch item failed", item.name, error);
@@ -1082,6 +1129,25 @@
     el.batchRun.disabled = batch.running || batch.items.length === 0;
     el.batchCsv.disabled = done.length === 0;
     el.batchJson.disabled = done.length === 0;
+    var auditing = auditOn();
+    var verdicts = { PASS: 0, REVIEW: 0, FAIL: 0 };
+    done.forEach(function (item) {
+      item.audit = auditing ? Core.auditDesk(item.detections.concat(item.assist || []), POLICY, NAME_TO_ID) : null;
+      if (item.audit) verdicts[item.audit.status] += 1;
+    });
+    if (el.batchAuditCsv) el.batchAuditCsv.hidden = !auditing;
+    if (el.batchAuditCsv) el.batchAuditCsv.disabled = done.length === 0;
+    if (el.batchAuditHint) el.batchAuditHint.hidden = !el.batchAudit || !el.batchAudit.checked;
+    if (el.batchAuditHint && el.batchAudit && el.batchAudit.checked && !POLICY) {
+      el.batchAuditHint.textContent = t("audit.unavailable");
+    }
+    if (el.batchAuditSummary) {
+      el.batchAuditSummary.hidden = !auditing || done.length === 0;
+      el.batchAuditSummary.innerHTML =
+        '<span class="verdict fail">FAIL ' + verdicts.FAIL + "</span>" +
+        '<span class="verdict review">REVIEW ' + verdicts.REVIEW + "</span>" +
+        '<span class="verdict pass">PASS ' + verdicts.PASS + "</span>";
+    }
 
     if (!batch.items.length) {
       el.batchGrid.innerHTML = '<p class="chart-note">' + t("batch.empty") + "</p>";
@@ -1099,7 +1165,8 @@
         '<img class="thumb" src="' + item.url + '" alt="" loading="lazy" />' +
         '<div class="batch-meta"><b title="' + escapeHtml(item.name) + '">' + escapeHtml(item.name) + "</b>" +
         '<span class="batch-state"><span class="dot ' + (item.status === "done" ? "done" : item.status === "running" ? "running" : "") + '"></span>' +
-        stateText + "</span></div>";
+        stateText + "</span>" + auditHtml(item) + "</div>";
+      if (item.audit) card.classList.add("audit-" + item.audit.status.toLowerCase());
       if (item.status === "done") {
         card.querySelector(".thumb").addEventListener("click", function () {
           switchTab("image");
@@ -1123,6 +1190,74 @@
       }
       el.batchGrid.appendChild(card);
     });
+  }
+
+  /**
+   * Second opinion from the COCO model (people, phones, cups, books…) mapped to Vestra ids.
+   * The world model scores small people low; scripts/hybrid.py fuses COCO for the same reason.
+   * Overlaps are resolved later by Core.auditDesk's cross-class de-duplication.
+   */
+  async function cocoAssist(image, threshold) {
+    try {
+      if (!state.cocoSession) {
+        state.cocoSession = await ort.InferenceSession.create("assets/coco.onnx", {
+          executionProviders: ["wasm"], graphOptimizationLevel: "all",
+        });
+      }
+      var size = 640;
+      var box = Core.letterbox(image, size);
+      var rgba = box.ctx.getImageData(0, 0, size, size).data;
+      var tensor = new ort.Tensor("float32", Core.rgbaToTensor(rgba, size), [1, 3, size, size]);
+      var results = await state.cocoSession.run({ images: tensor });
+      var output = results[Object.keys(results)[0]];
+      var dets = Core.mapClasses(Core.decode(output, box.scale, box.padX, box.padY, threshold, 0.45, 100), COCO_MAP);
+      return Core.applyThresholds(dets, threshold, THRESHOLDS);
+    } catch (error) {
+      console.warn("COCO assist unavailable", error);
+      return [];
+    }
+  }
+
+  function auditOn() {
+    return !!(el.batchAudit && el.batchAudit.checked && POLICY);
+  }
+
+  function auditHtml(item) {
+    if (!item.audit) return "";
+    var a = item.audit;
+    var lines = a.findings.slice(0, 4).map(function (f) {
+      return '<li class="' + f.severity + '">' + escapeHtml(classLabel(f.cls)) + " · " + f.severity + "</li>";
+    });
+    if (a.findings.length > 4) lines.push("<li>+" + (a.findings.length - 4) + "</li>");
+    if (a.people) lines.push('<li class="medium">' + t("audit.person") + " ×" + a.people + "</li>");
+    if (!lines.length) lines.push("<li>" + t("audit.clean") + "</li>");
+    return '<span class="verdict ' + a.status.toLowerCase() + '">' + a.status + "</span>" +
+      '<ul class="audit-list">' + lines.join("") + "</ul>";
+  }
+
+  function csvCell(value) {
+    var text = String(value == null ? "" : value);
+    return /[",\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+
+  function exportAudit() {
+    var done = batch.items.filter(function (item) { return item.status === "done" && item.audit; });
+    if (!done.length) return;
+    var head = ["image", "status", "class", "severity", "reason", "score", "x1", "y1", "x2", "y2"];
+    var lines = [head.join(",")];
+    done.forEach(function (item) {
+      var a = item.audit;
+      if (!a.findings.length) {
+        lines.push([item.name, a.status, a.people ? "Person" : "", "", a.people ? "person in photo x" + a.people : "", "", "", "", "", ""].map(csvCell).join(","));
+      }
+      a.findings.forEach(function (f) {
+        lines.push([item.name, a.status, f.name, f.severity, f.reason, f.det.score.toFixed(4)]
+          .concat(f.det.box.map(function (v) { return Math.round(v); })).map(csvCell).join(","));
+      });
+    });
+    var stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    // BOM so Excel reads accents and Chinese labels correctly.
+    download("vestra-audit-" + stamp + ".csv", "\ufeff" + lines.join("\n"), "text/csv;charset=utf-8");
   }
 
   function exportBatch(format) {
@@ -1436,6 +1571,8 @@
     el.batchRun.addEventListener("click", runBatch);
     el.batchCsv.addEventListener("click", function () { exportBatch("csv"); });
     el.batchJson.addEventListener("click", function () { exportBatch("json"); });
+    if (el.batchAudit) el.batchAudit.addEventListener("change", function () { renderBatch(); });
+    if (el.batchAuditCsv) el.batchAuditCsv.addEventListener("click", exportAudit);
     el.batchClear.addEventListener("click", function () {
       batch.items.forEach(function (item) { URL.revokeObjectURL(item.url); });
       batch.items = [];

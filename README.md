@@ -49,14 +49,17 @@ total objects, distinct classes, wall time, per-image latency. One CSV covers th
 ## Try it locally
 
 ```bash
-pip install -r requirements.txt
-python scripts/fetch_model.py            # omni191.onnx + coco.onnx, SHA-256 checked
+pip install -r requirements.txt          # detection stack (the old classifier: requirements-legacy.txt)
+python scripts/doctor.py                 # checks packages, model hashes and config
+python scripts/fetch_model.py            # only if doctor reports a missing/corrupt model
 
 python scripts/detect.py samples/bus.jpg # single image -> outputs/detection/
 python tests/test_tracker.py             # 10 tracker tests, no model needed
 python scripts/make_demo_clip.py         # builds samples/demo_pan.mp4 (synthetic pan)
 python scripts/track_video.py            # tracked.mp4 + tracking.json + contact sheet
 python scripts/benchmark.py              # latency.csv/json + latency_breakdown.png
+python scripts/scan_folder.py samples/   # batch CSVs (per object, per image, per class)
+python scripts/desk_audit.py samples/    # clean-desk audit -> outputs/audit/<stamp>/report.html
 ```
 
 Browser Studio:
@@ -69,6 +72,50 @@ python -m http.server 8000 -d docs
 The page is **English by default**; the **中文** button at the bottom switches every string, including
 object names and the live-mode labels. Eight sample scenes are bundled, plus drag-and-drop upload, a
 confidence slider and the upload history (`IndexedDB`, last 24 images, reopen / delete / clear).
+
+## Clean-desk audit
+
+Photograph empty workstations, point the audit at the folder, and get a triage list:
+
+```bash
+python scripts/desk_audit.py "D:/Audit/floor-3"
+```
+
+Each photo is marked **FAIL** (a high-severity item: phone, tablet, camera, USB stick, notebook,
+sticky notes, pen), **REVIEW** (personal belongings, printed paper, food and drink, or a person in
+the shot) or **PASS**. Output: `report.html` (FAIL first, annotated photos, reasons),
+`audit_summary.csv` and `audit_findings.csv` (Excel-friendly UTF-8). The same rules run in the
+browser: **Batch → Clean-desk audit → Scan all → Audit CSV**.
+
+The rules live in [`docs/assets/clean_desk_policy.json`](docs/assets/clean_desk_policy.json): edit
+classes, severities and reasons to match your site. Two safeguards keep counts honest: when the
+model gives one object two names (a notebook boxed as "Book" and "Notebook") only one finding is
+kept, the most severe; and overlapping person boxes are counted once.
+
+> This is triage for a human walk-through, not audit evidence. The detector is zero-shot: it
+> misses small or covered items and mislabels look-alikes. Confirm every FAIL in person, and
+> retake photos that show people (the report flags them).
+
+Per-class confidence floors live in [`docs/assets/thresholds.json`](docs/assets/thresholds.json)
+and apply everywhere (CLI, Image, Live and Batch modes): effective threshold =
+max(slider, class floor).
+
+## Working with Claude Code
+
+The repo is set up for [Claude Code](https://claude.com/claude-code): `CLAUDE.md` gives it the
+map, rules and known limits; `.claude/settings.json` pre-approves the project's own scripts and
+tests; `.claude/commands/` adds slash commands:
+
+| Command | What it does |
+| --- | --- |
+| `/desk-audit <folder>` | Runs the audit and summarises FAIL/REVIEW/PASS with the worst desks |
+| `/scan-folder <folder>` | Batch scan to CSV and a top-classes summary |
+| `/detect <image>` | Detects, then looks at the annotated image and flags doubtful boxes |
+| `/track-video [mp4]` | Tracking run with a summary of the longest-lived tracks |
+| `/bench` | Latency benchmark compared with the table below |
+| `/studio` | Serves the browser Studio on localhost:8000 |
+| `/check` | Doctor + Python tests + JS parity tests + syntax checks |
+| `/tune-thresholds [run]` | Reviews a run for false positives and proposes threshold changes |
 
 ## Tracking
 
@@ -200,7 +247,12 @@ ai-vision-lab/
 │   ├── make_demo_clip.py    # synthetic pan clip for tracking
 │   ├── track_video.py       # detection + tracking -> mp4, JSON, strip
 │   └── benchmark.py         # latency breakdown + throughput figure
-├── tests/test_tracker.py    # 10 unit tests: ids, occlusion, classes
+├── src/detection/policy.py  # per-class thresholds + clean-desk audit (mirrored in docs/vcore.js)
+├── scripts/scan_folder.py   # batch scan -> CSVs
+├── scripts/desk_audit.py    # clean-desk audit -> report.html + CSVs
+├── scripts/doctor.py        # environment + model hash check
+├── tests/                   # tracker, policy and JS parity tests (no model needed)
+├── CLAUDE.md, .claude/      # Claude Code instructions, permissions, slash commands
 ├── docs/                    # Studio (GitHub Pages)
 │   ├── index.html, style.css
 │   ├── app.js               # image / live / batch UI, i18n, analytics, export
