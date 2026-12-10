@@ -1,0 +1,15 @@
+{
+  "_comment": "Per-class minimum confidence. Effective threshold = max(global slider / --conf, value here). Shared by the browser Studio and the Python scripts. Raise a class here when it produces false positives; classes not listed use the global value.",
+  "per_class": {
+    "Cup": 0.35,
+    "Mug": 0.35,
+    "Glass": 0.35,
+    "Sofa": 0.35,
+    "Armchair": 0.35,
+    "Toy": 0.4,
+    "Map": 0.4,
+    "Ticket": 0.4,
+    "Nail": 0.4,
+    "Screw": 0.4
+  }
+}

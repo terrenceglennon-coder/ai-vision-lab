@@ -1,4 +1,9 @@
-tensorflow>=2.16,<2.23
-scikit-learn>=1.4
-matplotlib>=3.8
+# Vestra Studio detection, tracking, audit and benchmark scripts.
+# (The old Fashion-MNIST classifier in src/*.py needs requirements-legacy.txt instead.)
 numpy>=1.26
+onnxruntime>=1.17
+opencv-python-headless>=4.9
+pillow>=10.0
+scipy>=1.11
+requests>=2.31
+matplotlib>=3.8

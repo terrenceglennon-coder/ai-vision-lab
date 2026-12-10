@@ -160,8 +160,15 @@
           <button id="batch-run" class="btn primary" type="button" data-i18n="batch.run">Scan all</button>
           <button id="batch-csv" class="chip" type="button" data-i18n="export.csv">Export CSV</button>
           <button id="batch-json" class="chip" type="button" data-i18n="export.json">Export JSON</button>
+          <button id="batch-audit-csv" class="chip" type="button" data-i18n="audit.export" hidden>Audit CSV</button>
           <button id="batch-clear" class="chip" type="button" data-i18n="batch.clear">Clear</button>
         </div>
+      </div>
+
+      <div class="audit-bar">
+        <label class="switch"><input id="batch-audit" type="checkbox" /> <span data-i18n="audit.toggle">Clean-desk audit</span></label>
+        <div id="batch-audit-summary" class="audit-summary" hidden></div>
+        <p id="batch-audit-hint" class="note audit-hint" data-i18n="audit.hint" hidden>Flags phones, paper, personal items and food using assets/clean_desk_policy.json. Uses the 191-class model (loads on Scan all). Triage only: confirm every FAIL in person.</p>
       </div>
 
       <label id="batch-drop" class="dropzone compact" for="batch-files">
